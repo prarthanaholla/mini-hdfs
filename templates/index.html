@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mini HDFS</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f3f5f4, #131716); --panel: light-dark(#fff, #1b2120);
+    --text: light-dark(#1b2624, #e2e9e7); --muted: light-dark(#586663, #96a5a1);
+    --line: light-dark(#d8dfdd, #303a38); --accent: light-dark(#0b6e63, #4cc2b1);
+    --on-accent: light-dark(#fff, #0c1715);
+    --ok: light-dark(#1d7a3e, #62c983); --warn: light-dark(#935d00, #e6b04d);
+    --bad: light-dark(#b3261e, #ff8a80);
+    --mono: ui-monospace, Consolas, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 24px 20px 48px; display: grid; gap: 28px; }
+  main > * { min-width: 0; }
+  h1 { font-size: 22px; margin: 0; }
+  h2 { font-size: 16px; margin: 0 0 10px; }
+  header { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; justify-content: space-between; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  .muted { color: var(--muted); }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  .nodes { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .node { padding: 14px 16px; }
+  .node b { display: flex; justify-content: space-between; gap: 8px; }
+  .drop { padding: 22px; border: 2px dashed var(--line); display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+  .drop.over { border-color: var(--accent); }
+  button, .button { font: inherit; font-size: 14px; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--line);
+    background: transparent; color: var(--text); cursor: pointer; text-decoration: none; display: inline-block; }
+  button:hover, .button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  .primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  progress { width: 100%; accent-color: var(--accent); }
+  #message { flex-basis: 100%; overflow-wrap: anywhere; }
+  #message:empty { display: none; }
+  .file { padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  .file:last-child { border-bottom: 0; }
+  .top { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+  .name { font-weight: 600; overflow-wrap: anywhere; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .map { overflow-x: auto; margin-top: 10px; padding-bottom: 4px; }
+  .lane { display: flex; gap: 3px; align-items: center; margin-bottom: 3px; width: max-content; }
+  .lane > span:first-child { width: 88px; font-size: 13px; color: var(--muted); position: sticky; left: 0; background: var(--panel); }
+  .chunk { width: 30px; height: 24px; border-radius: 4px; font: 12px/22px var(--mono); text-align: center; border: 1px solid transparent; }
+  .stored { background: var(--accent); color: var(--on-accent); }
+  .offline { border: 1px dashed var(--muted); color: var(--muted); }
+  .missing { border-color: var(--bad); color: var(--bad); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; margin: 0 0 10px; align-items: center; }
+  .legend i { font-style: normal; display: inline-block; margin-right: 6px; }
+  .empty { padding: 22px 16px; color: var(--muted); }
+  #events { height: 260px; overflow-y: auto; padding: 10px 14px; font: 13px/1.6 var(--mono); overflow-wrap: anywhere; }
+  .loghead { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .loghead h2 { margin: 0; }
+  input[type=search] { font: inherit; font-size: 14px; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); min-width: 0; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Mini HDFS</h1>
+    <div id="summary" class="muted" role="status">Connecting…</div>
+  </header>
+
+  <section>
+    <h2>Nodes</h2>
+    <div id="nodes" class="nodes"></div>
+  </section>
+
+  <section>
+    <h2>Upload</h2>
+    <div id="drop" class="panel drop">
+      <button id="choose" class="primary">Choose a file</button>
+      <span class="muted">or drop one here. A file with the same name is replaced.</span>
+      <input id="picker" type="file" hidden>
+      <progress id="progress" max="1" value="0" hidden aria-label="Upload progress"></progress>
+      <div id="message" role="status"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Files and chunk map</h2>
+    <div class="legend muted">
+      <span><i class="chunk stored">0</i>stored</span>
+      <span><i class="chunk offline">0</i>on an offline node</span>
+      <span><i class="chunk missing">0</i>no good copy on this node</span>
+    </div>
+    <div id="files" class="panel"></div>
+  </section>
+
+  <section>
+    <h2>Metadata checkpoint</h2>
+    <div class="panel file top">
+      <div>
+        <div id="image">Waiting for the Namenode…</div>
+        <div id="edits" class="muted"></div>
+        <div id="checkpointMessage" role="status"></div>
+      </div>
+      <button id="checkpoint">Checkpoint now</button>
+    </div>
+  </section>
+
+  <section>
+    <div class="loghead">
+      <h2>Namenode activity</h2>
+      <input id="filter" type="search" placeholder="Filter" aria-label="Filter activity">
+    </div>
+    <div id="events" class="panel" tabindex="0" aria-label="Namenode activity"></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const h = (tag, props = {}, ...children) => {
+  const el = Object.assign(document.createElement(tag), props);
+  el.append(...children);
+  return el;
+};
+const size = n => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+const count = n => `${n} chunk${n === 1 ? "" : "s"}`;
+const fileUrl = name => `/api/files/${encodeURIComponent(name)}`;
+const say = (text, cls = "") => { $("message").textContent = text; $("message").className = cls; };
+
+let state = null, drawnFiles = "", drawnEvents = "";
+
+async function api(url, options) {
+  let response;
+  try { response = await fetch(url, options); }
+  catch { throw new Error("The dashboard server is not running."); }
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || `Request failed (${response.status}).`);
+  return body;
+}
+
+// ---------- drawing ----------
+function drawNodes(nodes, up) {
+  const card = (name, alive, detail) => h("div", { className: "panel node" },
+    h("b", {}, name, h("span", { className: alive ? "ok" : "bad" }, alive ? "Online" : "Offline")),
+    h("div", { className: "muted" }, detail));
+  $("nodes").replaceChildren(
+    card("namenode", up, up ? "Metadata and coordination" : "Not reachable"),
+    ...nodes.map(n => card(n.name, up && n.alive,
+      n.last_seen === null ? "No heartbeat received yet"
+        : `${count(n.chunks)}, last heartbeat ${n.last_seen.toFixed(0)}s ago`)),
+    card("secondary", up && !!state?.metadata.secondary_alive, "Merges the edit log"));
+}
+
+function drawMetadata(m) {
+  $("image").textContent = `FSImage: ${size(m.image_bytes)}, includes edits up to ${m.image_txid}, ` +
+    `saved at ${new Date(m.image_time * 1000).toLocaleTimeString([], { hour12: false })}`;
+  $("edits").textContent = m.pending ? `Edit log: ${m.pending} edit${m.pending === 1 ? "" : "s"} waiting to be merged, ${size(m.edits_bytes)}`
+    : "Edit log: empty, everything is in the FSImage";
+  $("checkpoint").disabled = !m.pending || m.requested || !m.secondary_alive;
+  $("checkpointMessage").textContent = m.secondary_error ? `Last checkpoint failed: ${m.secondary_error}`
+    : !m.secondary_alive ? "The Secondary Namenode is offline, so the edit log keeps growing."
+    : m.requested ? "Checkpoint requested…" : "";
+  $("checkpointMessage").className = m.secondary_error ? "bad" : m.secondary_alive ? "muted" : "warn";
+}
+
+function drawFile(f) {
+  const alive = Object.fromEntries(state.nodes.map(n => [n.name, n.alive]));
+  const lanes = state.nodes.map(n => h("div", { className: "lane" }, h("span", {}, n.name),
+    ...f.chunks.map((c, i) => {
+      const kind = !c.nodes.includes(n.name) ? "missing" : alive[n.name] ? "stored" : "offline";
+      return h("span", { className: `chunk ${kind}`,
+        title: `Chunk ${i} on ${n.name}: ${kind}\n${size(c.size)}\n${c.id}\nsha256 ${c.sha256}` }, String(i));
+    })));
+  const color = { healthy: "ok", "under-replicated": "warn", unavailable: "bad" }[f.health];
+  const download = f.health === "unavailable" ? h("button", { disabled: true }, "Download")
+    : h("a", { className: "button", href: fileUrl(f.name) }, "Download");
+  return h("div", { className: "file" },
+    h("div", { className: "top" },
+      h("div", {}, h("div", { className: "name" }, f.name),
+        h("div", { className: "muted" }, `${size(f.size)}, ${count(f.chunks.length)}, `,
+          h("span", { className: color }, f.health))),
+      h("div", { className: "actions" }, download,
+        h("button", { onclick: e => verify(f.name, e.target) }, "Verify"),
+        h("button", { onclick: () => remove(f.name) }, "Delete"))),
+    h("div", { className: "map" }, ...lanes));
+}
+
+function drawFiles() {
+  const key = JSON.stringify([state.files, state.nodes.map(n => n.alive)]);
+  if (key === drawnFiles) return;   // keep hover and focus when nothing changed
+  drawnFiles = key;
+  $("files").replaceChildren(...(state.files.length ? state.files.map(drawFile)
+    : [h("div", { className: "empty" }, "No files stored yet. Upload one to see how it is split.")]));
+}
+
+function drawEvents() {
+  const query = $("filter").value.toLowerCase();
+  const key = `${query}|${state.events.map(e => e.time).join()}`;
+  if (key === drawnEvents) return;
+  drawnEvents = key;
+  const box = $("events");
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const color = { ok: "ok", warn: "warn", error: "bad" };
+  box.replaceChildren(...state.events.filter(e => e.text.toLowerCase().includes(query)).map(e =>
+    h("div", {}, h("span", { className: "muted" }, new Date(e.time * 1000).toLocaleTimeString([], { hour12: false }) + "  "),
+      h("span", { className: color[e.level] || "" }, e.text))));
+  if (atEnd) box.scrollTop = box.scrollHeight;
+}
+
+// ---------- live updates ----------
+async function refresh() {
+  try {
+    state = await api("/api/status");
+    const live = state.nodes.filter(n => n.alive).length;
+    const risky = state.files.filter(f => f.health !== "healthy").length;
+    $("summary").textContent = `${live} of ${state.nodes.length} Datanodes online, ` +
+      (!state.files.length ? "no files" : risky ? `${risky} of ${state.files.length} files need attention`
+        : `all ${state.files.length} files fully replicated`);
+    $("summary").className = live < state.nodes.length || risky ? "warn" : "ok";
+    drawNodes(state.nodes, true);
+    drawFiles();
+    drawMetadata(state.metadata);
+    drawEvents();
+  } catch (e) {
+    $("summary").textContent = e.message;
+    $("summary").className = "bad";
+    drawNodes(state ? state.nodes : [], false);
+  }
+}
+async function poll() { await refresh(); setTimeout(poll, 1000); }
+
+// ---------- actions ----------
+function upload(file) {
+  if (!file || $("choose").disabled) return;
+  const xhr = new XMLHttpRequest(), form = new FormData(), bar = $("progress");
+  form.append("file", file);
+  $("choose").disabled = true;
+  bar.hidden = false;
+  bar.value = 0;
+  say(`Uploading ${file.name}…`);
+  xhr.upload.onprogress = e => {
+    if (!e.lengthComputable) return;
+    bar.value = e.loaded / e.total;
+    if (e.loaded === e.total) say(`Splitting and replicating ${file.name}…`);
+  };
+  xhr.onload = () => {
+    let r = {};
+    try { r = JSON.parse(xhr.responseText); } catch {}
+    if (xhr.status === 200) say(`Stored ${file.name} in ${count(r.chunks)}. SHA-256 ${r.sha256}`, "ok");
+    else say(`Could not upload ${file.name}. ${r.error || ""}`, "bad");
+  };
+  xhr.onerror = () => say(`Could not upload ${file.name}. The dashboard server stopped responding.`, "bad");
+  xhr.onloadend = () => { $("choose").disabled = false; bar.hidden = true; $("picker").value = ""; refresh(); };
+  xhr.open("POST", "/api/files");
+  xhr.send(form);
+}
+
+async function verify(name, button) {
+  button.disabled = true;
+  try {
+    const r = await api(`/api/verify/${encodeURIComponent(name)}`, { method: "POST" });
+    if (!r.problems.length) say(`${name}: all ${r.good} replicas match their checksums.`, "ok");
+    else say(`${name}: ${r.good} replicas are good. Problems: ` +
+      r.problems.map(p => `chunk ${p.chunk} on ${p.node} is ${p.status.toLowerCase().replace("_", " ")}`).join("; ") + ".", "warn");
+  } catch (e) { say(e.message, "bad"); }
+  button.disabled = false;
+  refresh();
+}
+
+async function remove(name) {
+  if (!confirm(`Delete ${name} from every Datanode?`)) return;
+  try { await api(fileUrl(name), { method: "DELETE" }); say(`Deleted ${name}.`); }
+  catch (e) { say(e.message, "bad"); }
+  refresh();
+}
+
+$("checkpoint").onclick = async () => {
+  try { await api("/api/checkpoint", { method: "POST" }); } catch (e) { say(e.message, "bad"); }
+  refresh();
+};
+$("choose").onclick = () => $("picker").click();
+$("picker").onchange = e => upload(e.target.files[0]);
+$("filter").oninput = () => state && drawEvents();
+addEventListener("dragover", e => { e.preventDefault(); $("drop").classList.add("over"); });
+addEventListener("dragleave", e => { if (!e.relatedTarget) $("drop").classList.remove("over"); });
+addEventListener("drop", e => { e.preventDefault(); $("drop").classList.remove("over"); upload(e.dataTransfer.files[0]); });
+poll();
+</script>
+</body>
+</html>
